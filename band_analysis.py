@@ -10,6 +10,7 @@ import argparse, glob, os, re
 import numpy as np, pandas as pd
 import matplotlib; matplotlib.use("Agg")
 import matplotlib.pyplot as plt
+from matplotlib.ticker import NullFormatter
 from specparam import SpectralModel
 from scipy.signal import welch
 from scipy.stats import mannwhitneyu
@@ -17,7 +18,7 @@ from scipy.stats import ttest_ind   # oben bei den Imports ergänzen
 
 BANDS = {"Delta/K (1-3 Hz)": (1, 3), "Theta (4-7 Hz)": (4, 7), "Alpha (8-13 Hz)": (8, 13),
          "Spindel (12-14 Hz)": (12, 14), "Beta (13-40 Hz)": (13, 40)}
-TOTAL = (0.3, 45)                       # Referenzbereich für relative Leistung
+TOTAL = (0.3, 45)                       # Referenzbereich für relative Leistung 0-45 Hz; Test: 0-30 Hz
 WHITENING_RANGE = (0.3, 45)
 STAGES = {0: "W", 1: "N1", 2: "N2", 3: "N3", 4: "REM"}   # Label 6 etc. wird verworfen
 PALETTE = ["#1f77b4", "#e08a1e"]
@@ -39,7 +40,7 @@ def load_file(path, win_s=4):
     return df, f, P, y
 
 
-def plot_whitened_psd(f, psd, groups, stages, colors, output_path):
+def check_whitening_range(f):
     if f.max() < WHITENING_RANGE[1] or not np.any(
         (f >= WHITENING_RANGE[0]) & (f <= WHITENING_RANGE[1])
     ):
@@ -48,8 +49,54 @@ def plot_whitened_psd(f, psd, groups, stages, colors, output_path):
             f"{WHITENING_RANGE[1]} Hz; available range is {f[0]}-{f[-1]} Hz."
         )
 
+
+def fit_aperiodic(f, spectrum):
+    """Fit specparam model; returns freqs, log10 PSD, log10 aperiodic fit and the model."""
+    model = SpectralModel(
+        peak_width_limits=[2, 8],
+        max_n_peaks=6,
+        min_peak_height=0.1,
+        aperiodic_mode="fixed",        # fixed: offset + exponent * log10(f), knee: offset + log10(knee + f^exponent)
+        verbose=False,
+    )
+    model.fit(f, spectrum, list(WHITENING_RANGE))
+    return (model.data.freqs, model.data.power_spectrum,
+            model.results.model.get_component("aperiodic"), model)
+
+
+def save_whitened_psd_per_subject(f, psd_subj, out_dir):
+    """Whitened spectrum (PSD / aperiodic fit) per subject and stage.
+
+    whitened_psd_per_subject.csv: long format, one row per subject/stage/frequency.
+    aperiodic_params_per_subject.csv: one row per subject/stage (offset, exponent, fit quality).
+    """
+    check_whitening_range(f)
+    spec_rows, param_rows = [], []
+    for (group, subject, stage), spectrum in psd_subj.items():
+        freqs, power_log, aperiodic, model = fit_aperiodic(f, spectrum)
+        whitened_log = power_log - aperiodic
+        spec_rows.append(pd.DataFrame({
+            "group": group, "subject": subject, "stage": stage, "freq_hz": freqs,
+            "psd": 10 ** power_log, "aperiodic_fit": 10 ** aperiodic,
+            "whitened_ratio": 10 ** whitened_log, "whitened_log10": whitened_log,
+        }))
+        offset, exponent = model.results.get_params("aperiodic")
+        metrics = model.results.metrics.results
+        param_rows.append(dict(group=group, subject=subject, stage=stage,
+                               aperiodic_offset=offset, aperiodic_exponent=exponent,
+                               r_squared=metrics.get("gof_rsquared"),
+                               error_mae=metrics.get("error_mae")))
+    pd.concat(spec_rows, ignore_index=True).to_csv(
+        os.path.join(out_dir, "whitened_psd_per_subject.csv"), index=False)
+    pd.DataFrame(param_rows).to_csv(
+        os.path.join(out_dir, "aperiodic_params_per_subject.csv"), index=False)
+
+
+def plot_whitened_psd(f, psd, groups, stages, colors, output_path):
+    check_whitening_range(f)
+
     fig, axes = plt.subplots(2, len(stages), figsize=(3.4 * len(stages), 6),
-                             sharex=True, sharey="row")
+                             sharex="row", sharey="row")
     for i, stage in enumerate(stages):
         raw_ax, flat_ax = axes[:, i]
         for ax in (raw_ax, flat_ax):
@@ -61,34 +108,30 @@ def plot_whitened_psd(f, psd, groups, stages, colors, output_path):
             if not subject_psds:
                 continue
             mean_psd = np.mean(subject_psds, axis=0)
-            model = SpectralModel(
-                peak_width_limits=[2, 8],
-                max_n_peaks=6,
-                min_peak_height=0.1,
-                aperiodic_mode="fixed",
-                verbose=False,
-            )
-            model.fit(f, mean_psd, list(WHITENING_RANGE))
-
-            freqs_used = model.data.freqs
-            power_log = model.data.power_spectrum
-            aperiodic_fit = model.results.model.get_component("aperiodic")
+            freqs_used, power_log, aperiodic_fit, _ = fit_aperiodic(f, mean_psd)
             raw_ax.semilogy(freqs_used, 10 ** power_log, color=colors[group],
                             label=f"{group} PSD")
             raw_ax.semilogy(freqs_used, 10 ** aperiodic_fit, color=colors[group],
                             linestyle="--", linewidth=1, label=f"{group} aperiodic fit")
-            flat_ax.plot(freqs_used, power_log - aperiodic_fit, color=colors[group],
-                         label=group)
+            flat_ax.loglog(freqs_used, 10 ** (power_log - aperiodic_fit),
+                           color=colors[group], label=group)
 
         raw_ax.set_title(stage)
         raw_ax.set_xlim(*WHITENING_RANGE)
         raw_ax.spines[["top", "right"]].set_visible(False)
-        flat_ax.axhline(0, color="black", linewidth=.7, linestyle=":")
-        flat_ax.set_xlabel("Frequency (Hz)")
+        flat_ax.axhline(1, color="black", linewidth=.7, linestyle=":")
+        # log axis cannot include 0 Hz: start at the first positive frequency
+        log_xmin = max(WHITENING_RANGE[0], f[f > 0][0])
+        flat_ax.set_xlim(log_xmin, WHITENING_RANGE[1])
+        log_xticks = [1, 2, 5, 10, 20, 40]
+        flat_ax.set_xticks(log_xticks)
+        flat_ax.set_xticklabels([str(t) for t in log_xticks])
+        flat_ax.xaxis.set_minor_formatter(NullFormatter())
+        flat_ax.set_xlabel("Frequency (Hz, log scale)")
         flat_ax.spines[["top", "right"]].set_visible(False)
 
     axes[0, 0].set_ylabel("PSD (µV²/Hz)")
-    axes[1, 0].set_ylabel("Whitened log10 power\n(aperiodic removed)")
+    axes[1, 0].set_ylabel("Whitened power ratio\n(PSD / aperiodic fit, log)")
     axes[0, 0].legend(frameon=False, fontsize=8)
     fig.suptitle("Whitened spectra and aperiodic fits by sleep stage")
     plt.tight_layout()
@@ -108,7 +151,7 @@ def main():
     if names[0] == names[1]:
         names = [f"{names[0]}_1", f"{names[1]}_2"]
 
-    rows, psd, f = [], {}, None
+    rows, psd, psd_subj, f = [], {}, {}, None
     for grp, folder in zip(names, folders):
         for path in sorted(glob.glob(os.path.join(folder, "*.npz"))):
             fname_clean = re.sub(r"^[0-9a-f]{8}-\d+_", "", os.path.basename(path))  # Upload-Präfix entfernen
@@ -117,7 +160,9 @@ def main():
             rows.append(df)
             for s, sn in STAGES.items():                          # mittlere PSD pro Subjekt/Stadium
                 if (y == s).any():
-                    psd.setdefault((grp, sn), []).append(P[y == s].mean(0))
+                    subj_mean = P[y == s].mean(0)
+                    psd.setdefault((grp, sn), []).append(subj_mean)
+                    psd_subj[(grp, df["subject"].iat[0], sn)] = subj_mean
             print(f"{fname_clean}: {len(df)} Epochen -> {grp}")
     E = pd.concat(rows, ignore_index=True)
     E = E[E.y.isin(STAGES)].copy()
@@ -193,6 +238,7 @@ def main():
     ax[0].set_ylabel("PSD (µV²/Hz)"); ax[0].legend(frameon=False, fontsize=8)
     plt.tight_layout(); plt.savefig(f"{a.out}/mean_psd_by_stage.png", dpi=200); plt.close()
     plot_whitened_psd(f, psd, names, order, col, f"{a.out}/whitened_psd_by_stage.png")
+    save_whitened_psd_per_subject(f, psd_subj, a.out)
     print(f"Fertig. Ergebnisse in {a.out}/")
 
 
