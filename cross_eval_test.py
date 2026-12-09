@@ -31,6 +31,34 @@ python cross_eval_test.py \
   --tgt-config configs/SleePyCo-Transformer_SL-10_numScales-3_ANPHY_scratch.json \
   --ckpt-dir checkpoints/SleePyCo-Transformer_SL-10_numScales-3_DOD-H_scratch_final \
   --gpu 0
+
+  
+
+  ## 1) DOD-H checkpoint evaluated on ANPHY test set
+```bash
+python cross_eval_test.py \
+  --src-config configs/SleePyCo-Transformer_SL-10_numScales-3_DOD-H_scratch.json \
+  --tgt-config configs/SleePyCo-Transformer_SL-10_numScales-3_ANPHY_scratch.json \
+  --gpu 0
+```
+
+### 2) ANPHY checkpoint evaluated on DOD-H test set
+```bash
+python cross_eval_test.py \
+  --src-config configs/SleePyCo-Transformer_SL-10_numScales-3_ANPHY_scratch.json \
+  --tgt-config configs/SleePyCo-Transformer_SL-10_numScales-3_DOD-H_scratch.json \
+  --gpu 0
+```
+
+### Optional checkpoint override
+If your checkpoint folder is not the default one:
+```bash
+python cross_eval_test.py \
+  --src-config configs/SleePyCo-Transformer_SL-10_numScales-3_DOD-H_scratch.json \
+  --tgt-config configs/SleePyCo-Transformer_SL-10_numScales-3_ANPHY_scratch.json \
+  --ckpt-dir checkpoints/SleePyCo-Transformer_SL-10_numScales-3_DOD-H_scratch_final \
+  --gpu 0
+
 ```
      """
 
