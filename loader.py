@@ -104,7 +104,7 @@ class EEGDataLoader(Dataset):
                 if subject_idx in split_idx_list[self.fold - 1][self.set]:
                     data_fname_dict[self.set].append(data_fname_list[i])
                     
-        elif self.dset_name in ['MASS', 'Physio2018', 'SHHS', 'DOD-H', 'ANPHY']:
+        elif self.dset_name in ['MASS', 'Physio2018', 'SHHS', 'DOD-H', 'ANPHY', 'DOD-H_clean', 'ANPHY_clean']:
             for i in range(len(data_fname_list)):
                 if i in split_idx_list[self.fold - 1][self.set]:
                     data_fname_dict[self.set].append(data_fname_list[i])
